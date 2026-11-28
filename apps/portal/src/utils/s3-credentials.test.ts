@@ -5,6 +5,7 @@ describe('s3CredentialsFromEnv', () => {
   it('returns static credentials when both keys are set', () => {
     expect(
       s3CredentialsFromEnv({
+        NODE_ENV: 'test',
         APP_AWS_ACCESS_KEY_ID: 'AKIAEXAMPLE',
         APP_AWS_SECRET_ACCESS_KEY: 'secret',
       } as NodeJS.ProcessEnv),
@@ -15,6 +16,7 @@ describe('s3CredentialsFromEnv', () => {
     expect(s3CredentialsFromEnv({} as NodeJS.ProcessEnv)).toEqual({});
     expect(
       s3CredentialsFromEnv({
+        NODE_ENV: 'test',
         APP_AWS_ACCESS_KEY_ID: '',
         APP_AWS_SECRET_ACCESS_KEY: '',
       } as NodeJS.ProcessEnv),
