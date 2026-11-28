@@ -54,6 +54,16 @@ class ImageTestServer extends NextNodeServer {
     };
   }
 
+  // next 16.4 reads preview props from .next/server/preview-props.json in the
+  // constructor; this test has no build output, so supply them like the others.
+  protected getPreviewProps() {
+    return {
+      previewModeId: '',
+      previewModeSigningKey: '',
+      previewModeEncryptionKey: '',
+    };
+  }
+
   async render404(_request: NodeNextRequest, response: NodeNextResponse) {
     response.statusCode = 404;
     response.body('Not Found').send();
