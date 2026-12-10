@@ -15,21 +15,38 @@ import {
   bearer,
   emailOTP,
   magicLink,
-  mcp,
   multiSession,
   organization,
 } from 'better-auth/plugins';
 import { ac, allRoles } from '@trycompai/auth';
-import { APIError, createAuthMiddleware } from 'better-auth/api';
+import {
+  APIError,
+  createAuthMiddleware,
+  getSessionFromCtx,
+} from 'better-auth/api';
 import { Redis } from '@upstash/redis';
-import type { AccessControl } from 'better-auth/plugins/access';
 import {
   assertAuthRequestAllowed,
   assertEmailChangeLinkOwner,
 } from './auth-request-policy';
+import { TRUSTED_LINKING_PROVIDERS } from './account-linking-policy';
 import { mcpOAuthBeforeHook } from './mcp-oauth-hooks';
+import { revokeMcpOAuthAfterBan } from './mcp-oauth-ban-revocation';
+import { buildMcpOAuthPlugins } from './mcp-oauth-plugin';
 import { assertMembershipRouteAllowed } from './membership-route-policy';
+import { enforceOrganizationLogoPolicy } from './organization-logo-route-policy';
+import {
+  assertMemberReadForRosterRoute,
+  redactRosterFromFullOrganization,
+} from './organization-roster-guard';
+import { adoptLegacyMagicLink } from './magic-link-compat';
 import { mapMicrosoftProfileToUser } from './microsoft-email';
+import {
+  hardenGithubProviderOptions,
+  hardenGoogleProviderOptions,
+  hardenMicrosoftProviderOptions,
+} from './provider-sign-in-policy';
+import type { FindLinkedAccount } from './provider-sign-in-policy';
 import { assertMicrosoftSignUpVerified } from './microsoft-sign-up-policy';
 import {
   getBetterAuthTrustedOrigins,
@@ -153,38 +170,60 @@ export async function isTrustedOrigin(origin: string): Promise<boolean> {
   }
 }
 
+// A linked provider may only sign in when the provider still proves the email.
+// See ./provider-sign-in-policy.ts.
+const findLinkedAccount: FindLinkedAccount = async ({
+  providerId,
+  providerAccountId,
+}) => {
+  const account = await db.account.findFirst({
+    where: { providerId, accountId: providerAccountId },
+    select: { user: { select: { email: true } } },
+  });
+  return account ? { email: account.user.email } : null;
+};
+
 // Build social providers config
 const socialProviders: Record<string, unknown> = {};
 
 if (process.env.AUTH_GOOGLE_ID && process.env.AUTH_GOOGLE_SECRET) {
-  socialProviders.google = {
-    clientId: process.env.AUTH_GOOGLE_ID,
-    clientSecret: process.env.AUTH_GOOGLE_SECRET,
-  };
+  socialProviders.google = hardenGoogleProviderOptions({
+    options: {
+      clientId: process.env.AUTH_GOOGLE_ID,
+      clientSecret: process.env.AUTH_GOOGLE_SECRET,
+    },
+    findLinkedAccount,
+  });
 }
 
 if (process.env.AUTH_GITHUB_ID && process.env.AUTH_GITHUB_SECRET) {
-  socialProviders.github = {
-    clientId: process.env.AUTH_GITHUB_ID,
-    clientSecret: process.env.AUTH_GITHUB_SECRET,
-  };
+  socialProviders.github = hardenGithubProviderOptions({
+    options: {
+      clientId: process.env.AUTH_GITHUB_ID,
+      clientSecret: process.env.AUTH_GITHUB_SECRET,
+    },
+    findLinkedAccount,
+  });
 }
 
 if (
   process.env.AUTH_MICROSOFT_CLIENT_ID &&
   process.env.AUTH_MICROSOFT_CLIENT_SECRET
 ) {
-  socialProviders.microsoft = {
-    clientId: process.env.AUTH_MICROSOFT_CLIENT_ID,
-    clientSecret: process.env.AUTH_MICROSOFT_CLIENT_SECRET,
-    tenantId: process.env.AUTH_MICROSOFT_TENANT_ID || 'common',
-    prompt: 'select_account',
-    // Microsoft Entra often omits the `email` claim for work/school accounts,
-    // which makes better-auth abort sign-in with `email_not_found`. Fall back to
-    // the username/UPN claims so these users can sign in. Accounts that DO return
-    // an `email` claim are unaffected. See ./microsoft-email.ts.
-    mapProfileToUser: mapMicrosoftProfileToUser,
-  };
+  socialProviders.microsoft = hardenMicrosoftProviderOptions({
+    options: {
+      clientId: process.env.AUTH_MICROSOFT_CLIENT_ID,
+      clientSecret: process.env.AUTH_MICROSOFT_CLIENT_SECRET,
+      tenantId: process.env.AUTH_MICROSOFT_TENANT_ID || 'common',
+      prompt: 'select_account',
+      // Microsoft Entra often omits the `email` claim for work/school accounts,
+      // which makes better-auth abort sign-in with `email_not_found`. Fall back to
+      // the username/UPN claims so these users can sign in. Accounts that DO return
+      // an `email` claim are unaffected. See ./microsoft-email.ts.
+      mapProfileToUser: mapMicrosoftProfileToUser,
+    },
+    findLinkedAccount,
+  });
 }
 
 const cookieDomain = getCookieDomain();
@@ -194,33 +233,11 @@ const cookieDomain = getCookieDomain();
 // API (better-auth as the authorization server) so users authenticate with
 // "Sign in with Google" instead of pasting an API key.
 //
-// Gram's OAuth Proxy registers as a single static client and handles Dynamic
-// Client Registration toward MCP clients on our behalf — so we keep public DCR
-// off for now and register Gram as a trusted client. Configured via env so the
-// secret isn't committed and the plugin is inert in envs where hosted MCP isn't
-// set up yet.
-const gramMcpClient =
-  process.env.GRAM_OAUTH_CLIENT_ID &&
-  process.env.GRAM_OAUTH_CLIENT_SECRET &&
-  process.env.GRAM_OAUTH_REDIRECT_URI
-    ? {
-        clientId: process.env.GRAM_OAUTH_CLIENT_ID,
-        clientSecret: process.env.GRAM_OAUTH_CLIENT_SECRET,
-        name: 'Comp AI MCP (Gram)',
-        type: 'web' as const,
-        disabled: false,
-        redirectUrls: [process.env.GRAM_OAUTH_REDIRECT_URI],
-        metadata: null,
-      }
-    : null;
-
-// Where better-auth sends the user to authenticate during the OAuth flow.
-// Must point at the app's sign-in page. Override per environment via env.
-const mcpLoginPage =
-  process.env.MCP_OAUTH_LOGIN_PAGE ||
-  `${process.env.NEXT_PUBLIC_APP_URL ?? 'https://app.trycomp.ai'}/auth`;
-
-const mcpConsentPage = `${process.env.NEXT_PUBLIC_APP_URL ?? 'https://app.trycomp.ai'}/oauth/consent`;
+// 1.7 moved the provider out of better-auth core into @better-auth/mcp and
+// dropped `trustedClients`: a client is a row in `oauth_client`, which the
+// migration copies from the 1.6 `oauth_application` table. Dynamic client
+// registration stays off. The option set (resource, lifetimes, token and secret
+// storage, table mapping) is in ./mcp-oauth-provider-options.ts.
 
 // =============================================================================
 // Security Validation
@@ -418,6 +435,8 @@ export const auth = betterAuth({
                 members: {
                   some: {
                     userId: session.userId,
+                    deactivated: false,
+                    isActive: true,
                   },
                 },
               },
@@ -466,12 +485,30 @@ export const auth = betterAuth({
   hooks: {
     before: createAuthMiddleware(async (ctx) => {
       assertMembershipRouteAllowed(ctx.path);
+      await enforceOrganizationLogoPolicy({
+        path: ctx.path,
+        body: ctx.body,
+        getActiveOrganizationId: async () => {
+          const active = (await getSessionFromCtx(ctx))?.session
+            .activeOrganizationId;
+          return typeof active === 'string' ? active : null;
+        },
+      });
       assertAuthRequestAllowed({ path: ctx.path, body: ctx.body });
       await assertEmailChangeLinkOwner(ctx);
+      await adoptLegacyMagicLink(ctx);
+      // better-auth shows the roster and invitations to every member,
+      // including portal-only roles without member:read.
+      await assertMemberReadForRosterRoute(ctx);
       return mcpOAuthBeforeHook(ctx);
     }),
     after: createAuthMiddleware(async (ctx) => {
+      const redactedOrganization = await redactRosterFromFullOrganization(ctx);
+      if (redactedOrganization) return ctx.json(redactedOrganization);
+
       if (!ctx.path.startsWith('/admin/')) return;
+
+      await revokeMcpOAuthAfterBan(ctx);
 
       const session = ctx.context?.session;
       const userId = session?.user?.id;
@@ -577,6 +614,10 @@ export const auth = betterAuth({
         return isAllowed;
       },
       membershipLimit: 100000000000,
+      // Invitations are read, accepted and rejected from verified addresses only.
+      // Stated explicitly: left unset, better-auth derives it from the ID-generation
+      // options above, so changing those would silently drop the requirement.
+      requireEmailVerificationOnInvitation: true,
       async sendInvitationEmail(data) {
         if (process.env.NODE_ENV === 'development') {
           console.log('[Auth] Sending invitation to:', data.email);
@@ -666,22 +707,12 @@ export const auth = betterAuth({
     admin({
       defaultRole: 'user',
     }),
-    // OAuth 2.0 / OIDC provider for hosted MCP (Gram). Wraps oidcProvider and
-    // exposes /api/auth/mcp/* (authorize, token, register) + the two
-    // /api/auth/.well-known/* discovery docs, plus the auth.api.getMcpSession()
-    // helper used by HybridAuthGuard. (Gram points its OAuth proxy at /mcp/*.)
-    mcp({
-      loginPage: mcpLoginPage,
-      ...(process.env.MCP_RESOURCE_URL
-        ? { resource: process.env.MCP_RESOURCE_URL }
-        : {}),
-      oidcConfig: {
-        loginPage: mcpLoginPage,
-        consentPage: mcpConsentPage,
-        allowDynamicClientRegistration: false,
-        ...(gramMcpClient ? { trustedClients: [gramMcpClient] } : {}),
-      },
-    }),
+    // OAuth 2.1 / OIDC provider for hosted MCP (Gram), from @better-auth/mcp
+    // 1.7: serves /api/auth/oauth2/* plus the discovery documents. The 1.6
+    // /api/auth/mcp/* paths are rewritten onto it in main.ts, and
+    // HybridAuthGuard resolves access tokens from the database. See
+    // ./mcp-oauth-provider-options.ts for every option and why.
+    ...buildMcpOAuthPlugins(),
   ],
   socialProviders,
   user: {
@@ -720,7 +751,7 @@ export const auth = betterAuth({
     modelName: 'Account',
     accountLinking: {
       enabled: true,
-      trustedProviders: ['google', 'github'],
+      trustedProviders: TRUSTED_LINKING_PROVIDERS,
     },
     // Skip the state cookie CSRF check for OAuth flows.
     // In our cross-origin setup (app/portal → API), the state cookie may not
