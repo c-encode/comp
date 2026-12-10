@@ -7,20 +7,20 @@ describe('s3CredentialsFromEnv', () => {
       s3CredentialsFromEnv({
         APP_AWS_ACCESS_KEY_ID: 'AKIAEXAMPLE',
         APP_AWS_SECRET_ACCESS_KEY: 'secret',
-      } as NodeJS.ProcessEnv),
+      }),
     ).toEqual({ credentials: { accessKeyId: 'AKIAEXAMPLE', secretAccessKey: 'secret' } });
   });
 
   it('leaves credentials unset when keys are missing or empty', () => {
-    expect(s3CredentialsFromEnv({} as NodeJS.ProcessEnv)).toEqual({});
+    expect(s3CredentialsFromEnv({})).toEqual({});
     expect(
       s3CredentialsFromEnv({
         APP_AWS_ACCESS_KEY_ID: '',
         APP_AWS_SECRET_ACCESS_KEY: '',
-      } as NodeJS.ProcessEnv),
+      }),
     ).toEqual({});
     expect(
-      s3CredentialsFromEnv({ APP_AWS_ACCESS_KEY_ID: 'AKIAEXAMPLE' } as NodeJS.ProcessEnv),
+      s3CredentialsFromEnv({ APP_AWS_ACCESS_KEY_ID: 'AKIAEXAMPLE' }),
     ).toEqual({});
   });
 });

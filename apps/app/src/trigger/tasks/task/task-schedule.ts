@@ -39,6 +39,7 @@ export const taskSchedule = schedules.task({
             members: {
               where: {
                 deactivated: false,
+                isActive: true,
               },
               select: {
                 user: {

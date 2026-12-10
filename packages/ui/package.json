@@ -97,7 +97,7 @@
     "tsup": "^8.5.0",
     "typescript": "^5.8.3",
     "vite-tsconfig-paths": "^5.1.4",
-    "vitest": "^3.2.6"
+    "vitest": "^4.1.11"
   },
   "exports": {
     ".": {
@@ -276,6 +276,10 @@
       "types": "./dist/components/editor/extensions/file-attachment-view.d.ts",
       "import": "./dist/components/editor/extensions/file-attachment-view.js"
     },
+    "./editor/extensions/file-attachment-view.test": {
+      "types": "./dist/components/editor/extensions/file-attachment-view.test.d.ts",
+      "import": "./dist/components/editor/extensions/file-attachment-view.test.js"
+    },
     "./editor/extensions/file-attachment": {
       "types": "./dist/components/editor/extensions/file-attachment.d.ts",
       "import": "./dist/components/editor/extensions/file-attachment.js"
@@ -304,9 +308,21 @@
       "types": "./dist/components/editor/selectors/text-buttons.d.ts",
       "import": "./dist/components/editor/selectors/text-buttons.js"
     },
+    "./editor/utils/download-attachment": {
+      "types": "./dist/components/editor/utils/download-attachment.d.ts",
+      "import": "./dist/components/editor/utils/download-attachment.js"
+    },
     "./editor/utils/linkify-content": {
       "types": "./dist/components/editor/utils/linkify-content.d.ts",
       "import": "./dist/components/editor/utils/linkify-content.js"
+    },
+    "./editor/utils/safe-attachment-url": {
+      "types": "./dist/components/editor/utils/safe-attachment-url.d.ts",
+      "import": "./dist/components/editor/utils/safe-attachment-url.js"
+    },
+    "./editor/utils/safe-attachment-url.test": {
+      "types": "./dist/components/editor/utils/safe-attachment-url.test.d.ts",
+      "import": "./dist/components/editor/utils/safe-attachment-url.test.js"
     },
     "./editor/utils/validate-content": {
       "types": "./dist/components/editor/utils/validate-content.d.ts",
